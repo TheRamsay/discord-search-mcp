@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.har
+fixtures/raw/
+.env
+token
+headers.json

@@ -95,4 +95,18 @@ describe("cache ingestion", () => {
     expect(store.users.has("9")).toBe(true);
     expect(resolveChannel("@carol", store)).toEqual({ ok: true, id: "d2" });
   });
+
+  it("keeps unknown thread guild as undefined instead of null, and backfills from guild search", () => {
+    const store = createEntityStore();
+    ingestChannels(store, [{ id: "t1", type: 11, name: "bug" } as Channel]);
+    expect(store.channels.get("t1")?.guildId).toBeUndefined();
+
+    ingestSearch(
+      store,
+      { total_results: 1, messages: [[msg({ channel_id: "t1" }), msg({ channel_id: "c2" })]] },
+      "g1",
+    );
+    expect(store.channels.get("t1")?.guildId).toBe("g1");
+    expect(store.channelGuilds.get("c2")).toBe("g1");
+  });
 });

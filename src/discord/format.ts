@@ -172,8 +172,8 @@ function replyMarker(msg: Message, detail: Detail): string {
 function guildFor(msg: Message, ctx: FormatContext): string | null | undefined {
   if (msg.guild_id) return msg.guild_id;
   const ch = ctx.entities.channels.get(msg.channel_id);
-  if (ch) return ch.guildId;
-  return ctx.guildId;
+  if (ch && ch.guildId !== undefined) return ch.guildId;
+  return ctx.entities.channelGuilds?.get(msg.channel_id) ?? ctx.guildId;
 }
 
 /** One message as one logical line (content may contain newlines inside «…»). */

@@ -95,7 +95,7 @@ async function listThreads(a: Args, deps: ToolDeps, signal?: AbortSignal): Promi
     signal,
   });
   const threads = res.threads ?? [];
-  ingestChannels(deps.store, threads, deps.store.channels.get(channelId)?.guildId ?? guildId);
+  ingestChannels(deps.store, threads, deps.store.channels.get(channelId)?.guildId ?? deps.store.channelGuilds.get(channelId) ?? guildId);
   const lines = threads.map((t) => `${untrustedName(t.name ?? t.id)} = ${t.id}`);
   const more = res.has_more ? " (more exist; refine query)" : "";
   return joinWithinBudget(`Threads in ${channelLabel(channelId, deps.store)} matching ${untrustedName(a.query)}${more}:`, lines, "refine query");

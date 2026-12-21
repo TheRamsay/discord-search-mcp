@@ -16,10 +16,12 @@ export interface EntityStore extends Entities {
   guilds: Map<string, GuildEntity>;
   channels: Map<string, ChannelEntity>;
   users: Map<string, UserEntity>;
+  /** Server IDs learned from guild search hits/messages for channels without full metadata yet. */
+  channelGuilds: Map<string, string>;
 }
 
 export function createEntityStore(): EntityStore {
-  return { guilds: new Map(), channels: new Map(), users: new Map() };
+  return { guilds: new Map(), channels: new Map(), users: new Map(), channelGuilds: new Map() };
 }
 
 function isUser(u: unknown): u is User {
@@ -51,7 +53,7 @@ export function ingestChannels(store: EntityStore, channels: Channel[], guildId?
       id: ch.id,
       type: ch.type,
       name: ch.name ?? null,
-      guildId: isDm ? null : (ch.guild_id ?? guildId ?? store.channels.get(ch.id)?.guildId ?? null),
+      guildId: isDm ? null : (ch.guild_id ?? guildId ?? store.channels.get(ch.id)?.guildId ?? store.channelGuilds.get(ch.id)),
       ...(isDm ? { recipientIds: recipients.map((u) => u.id) } : {}),
     });
   }
@@ -62,9 +64,16 @@ export function ingestRelationships(store: EntityStore, relationships: { user?: 
   for (const r of relationships) if (isUser(r.user)) ingestUser(store, r.user);
 }
 
+function rememberChannelGuild(store: EntityStore, channelId: string, guildId: string): void {
+  store.channelGuilds.set(channelId, guildId);
+  const ch = store.channels.get(channelId);
+  if (ch && ch.guildId === undefined) ch.guildId = guildId;
+}
+
 /** Authors (except webhooks), mentions, replied-to and forwarded messages. */
 export function ingestMessages(store: EntityStore, messages: Message[]): void {
   for (const m of messages) {
+    if (m.guild_id) rememberChannelGuild(store, m.channel_id, m.guild_id);
     if (!m.webhook_id && isUser(m.author)) ingestUser(store, m.author);
     for (const u of m.mentions ?? []) if (isUser(u)) ingestUser(store, u);
     if (m.referenced_message) ingestMessages(store, [m.referenced_message]);
@@ -78,7 +87,11 @@ export function ingestMessages(store: EntityStore, messages: Message[]): void {
 
 /** Search response: every message in each context group, plus optional threads and members. */
 export function ingestSearch(store: EntityStore, res: SearchResponse, guildId?: string): void {
-  ingestMessages(store, res.messages.flat());
+  const flat = res.messages.flat();
+  ingestMessages(store, flat);
+  if (guildId) {
+    for (const m of flat) rememberChannelGuild(store, m.channel_id, guildId);
+  }
   if (res.threads) ingestChannels(store, res.threads, guildId);
   for (const member of res.members ?? []) {
     const user = (member as { user?: unknown } | null)?.user;

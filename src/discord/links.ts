@@ -1,8 +1,8 @@
 export type DiscordLink =
   | { kind: "guild"; guildId: string }
-  /** guildId is null for DMs (`@me`) and for short refs with an unknown guild (`?`). */
-  | { kind: "channel"; guildId: string | null; channelId: string }
-  | { kind: "message"; guildId: string | null; channelId: string; messageId: string };
+  /** guildId is null for DMs (`@me`) and undefined for short refs with an unknown guild (`?`). */
+  | { kind: "channel"; guildId: string | null | undefined; channelId: string }
+  | { kind: "message"; guildId: string | null | undefined; channelId: string; messageId: string };
 
 const URL_LINK =
   /^<?https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(@me|\d{17,20})(?:\/(\d{17,20})(?:\/(\d{17,20}))?)?\/?(?:[?#]\S*)?>?$/;
@@ -15,7 +15,7 @@ export function parseDiscordLink(input: string): DiscordLink | null {
   const m = URL_LINK.exec(s) ?? SHORT_REF.exec(s);
   if (!m) return null;
   const [, g, c, msg] = m;
-  const guildId = g === "@me" || g === "?" ? null : g!;
+  const guildId = g === "@me" ? null : g === "?" ? undefined : g!;
   if (!c) return guildId ? { kind: "guild", guildId } : null;
   if (!msg) return { kind: "channel", guildId, channelId: c };
   return { kind: "message", guildId, channelId: c, messageId: msg };

@@ -136,6 +136,18 @@ describe("formatMessage", () => {
     expect(formatMessage(msg({ channel_id: unknownCh }), ctx())).toContain(`] #${unknownCh} @alice`);
   });
 
+  it("thread cached without a server falls back to context guild instead of @me", () => {
+    const thread = "1174671571891000004";
+    const c = ctx({
+      entities: entities({
+        channels: [{ id: thread, type: 11, name: "bug", guildId: undefined }],
+      }),
+      guildId: G,
+    });
+    expect(formatMessage(msg({ channel_id: thread }), c)).toContain(`‹${G}/${thread}/`);
+    expect(formatMessage(msg({ channel_id: thread }), { ...c, guildId: undefined })).toContain(`‹?/${thread}/`);
+  });
+
   it("printed refs parse back as links", () => {
     const ref = formatMessage(msg(), ctx()).match(/‹[^›]+›$/)![0];
     expect(parseDiscordLink(ref)).toEqual({ kind: "message", guildId: G, channelId: C, messageId: "1303688201851000038" });

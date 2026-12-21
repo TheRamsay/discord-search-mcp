@@ -202,6 +202,57 @@ describe("auth failures", () => {
     expect(h.calls).toHaveLength(2);
   });
 
+  const forbid = () => json({ message: "Missing Access" }, 403);
+  const guildSearch = (h: ReturnType<typeof harness>, ...channels: string[]) =>
+    h.client.request("GET", `/guilds/${G}/messages/search`, {
+      query: new URLSearchParams(channels.map((id): [string, string] => ["channel_id", id])),
+    });
+
+  it("remembers the channel, not the server, on a channel-filtered search 403", async () => {
+    const h = harness({ handlers: [forbid, ok] });
+    const err = await rejects(guildSearch(h, C));
+    expect(err.code).toBe("forbidden");
+    expect(err.message).toContain(C);
+    // More repeats than the breaker threshold: none may reach Discord or count toward it.
+    for (let i = 0; i < BREAKER_THRESHOLD; i++) {
+      const again = await rejects(guildSearch(h, C));
+      expect(again.code).toBe("forbidden");
+      expect(again.message).toContain(`channel ${C}`);
+    }
+    expect(h.calls).toHaveLength(1);
+    await guildSearch(h, C2);
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("refuses a guild search filtered to a channel that returned 403 on another route", async () => {
+    const h = harness({ handlers: [forbid, ok] });
+    await rejects(h.client.request("GET", `/channels/${C}/messages`));
+    for (const channels of [[C], [C2, C]]) {
+      const err = await rejects(guildSearch(h, ...channels));
+      expect(err.code).toBe("forbidden");
+      expect(err.message).toContain(`channel ${C}`);
+    }
+    expect(h.calls).toHaveLength(1);
+    await guildSearch(h, C2);
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("keeps the server usable when the forbidden channel shares the server's ID", async () => {
+    const h = harness({ handlers: [forbid, ok] });
+    await rejects(guildSearch(h, G));
+    expect((await rejects(guildSearch(h, G))).message).toContain(`channel ${G}`);
+    await guildSearch(h, C2);
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("remembers no channel when a search filtered to several returns 403", async () => {
+    const h = harness({ handlers: [forbid, ok, ok] });
+    expect((await rejects(guildSearch(h, C, C2))).code).toBe("forbidden");
+    await guildSearch(h, C);
+    await guildSearch(h, C2);
+    expect(h.calls).toHaveLength(3);
+  });
+
   it("opens the breaker after a burst of 403s and refuses everything", async () => {
     const ids = Array.from({ length: BREAKER_THRESHOLD }, (_, i) => `30000000000000000${i}`);
     const h = harness({ handlers: ids.map(() => () => json({}, 403)) });
@@ -419,6 +470,8 @@ describe("guild denylist", () => {
     expect((await rejects(h.client.request("GET", `/guilds/${G}/messages/search`))).code).toBe("guild_denied");
     expect((await rejects(h.client.request("GET", `/channels/${C}/messages`))).code).toBe("guild_denied");
     expect((await rejects(h.client.request("GET", "/users/@me/mentions", { query: { guild_id: G } }))).code).toBe("guild_denied");
+    h.store.channels.set(C2, { id: C2, type: 11, name: "t", guildId: undefined });
+    expect((await rejects(h.client.request("GET", `/channels/${C2}/messages`, { guildId: G }))).code).toBe("guild_denied");
     expect(h.calls).toHaveLength(0);
     expect(h.client.isGuildDenied(G)).toBe(true);
     await h.client.request("GET", `/channels/${C2}/messages`);

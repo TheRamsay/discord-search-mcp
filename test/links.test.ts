@@ -34,7 +34,7 @@ describe("parseDiscordLink", () => {
   it("round-trips short refs printed by format", () => {
     expect(parseDiscordLink(shortRef(G, C, M))).toEqual({ kind: "message", guildId: G, channelId: C, messageId: M });
     expect(parseDiscordLink(shortRef(null, C, M))).toEqual({ kind: "message", guildId: null, channelId: C, messageId: M });
-    expect(parseDiscordLink(shortRef(undefined, C, M))).toEqual({ kind: "message", guildId: null, channelId: C, messageId: M });
+    expect(parseDiscordLink(shortRef(undefined, C, M))).toEqual({ kind: "message", guildId: undefined, channelId: C, messageId: M });
     expect(shortRef(undefined, C, M)).toBe(`‹?/${C}/${M}›`);
   });
 

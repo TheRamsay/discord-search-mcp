@@ -24,10 +24,21 @@ const negatable = <T extends string>(xs: T[]) => [...xs, ...xs.map((x) => `-${x}
 const ids = (what: string) => z.array(z.string()).max(10).optional().describe(what);
 
 const inputSchema = z.object({
-  scope: z.enum(["guild", "channel", "dms"]).describe("guild = one server; channel = one channel or DM; dms = all DMs, or one DM via `channel`"),
-  guild: z.string().optional().describe('Server for scope=guild (or to disambiguate a channel name): name, ID, or link, e.g. "My Server", "123…", "https://discord.com/channels/123…"'),
-  channel: z.string().optional().describe('Channel for scope=channel, or one DM for scope=dms: "#general", "@alice", ID, link, or ‹g/c/m› ref'),
-  channels: ids("scope=guild only: restrict to these channels (names need `guild`, or use IDs/links)"),
+  scope: z
+    .enum(["guild", "channel", "dms"])
+    .describe("guild = one server (optionally narrowed with `channels`); channel = one channel, thread or DM; dms = all DMs, or one DM via `channel`"),
+  guild: z
+    .string()
+    .optional()
+    .describe('Server for scope=guild, or for scope=channel with a channel name or uncached bare ID: name, ID, or link, e.g. "My Server", "123…", "https://discord.com/channels/123…"'),
+  channel: z
+    .string()
+    .optional()
+    .describe(
+      'Channel for scope=channel, or one DM for scope=dms: "#general", "@alice", ID, link, or ‹g/c/m› ref. ' +
+        "A bare ID of a server channel that hasn't been seen yet needs `guild` too (a link carries it)",
+    ),
+  channels: ids("scope=guild only: restrict to several channels (names need `guild`, or use IDs/links); for one channel scope=channel works too"),
   content: z.string().optional().describe("Words to search for"),
   author: ids('Authors: username, "@alice", or user ID'),
   author_type: z.array(z.enum(negatable(AUTHOR_TYPES))).optional().describe('e.g. ["bot"] or ["-bot"] to exclude bots'),
@@ -48,11 +59,50 @@ type Args = z.output<typeof inputSchema>;
 export const DMS_TABS_UNVERIFIED =
   "searching all DMs at once is not verified against Discord yet; search one DM instead (scope=dms, channel=@user or a DM channel ID; see discord_list(kind=dms))";
 
-/** The search target as one of the three routes. */
+/**
+ * The search target. A server channel (or thread) is searched through the guild route with
+ * channel_id; Discord accepts /channels/{id}/messages/search only for DMs and group DMs.
+ */
 type Target =
   | { kind: "guild"; guildId: string; label: string }
-  | { kind: "channel"; channelId: string; guildId: string | null | undefined; label: string }
+  | { kind: "channel"; channelId: string; guildId: string | null; label: string }
   | { kind: "dms"; label: string };
+
+/** Guild named by a link or ‹g/c/m› ref: an ID, null for `@me`, undefined for no link or a `?` ref. */
+function linkGuild(input: string): string | null | undefined {
+  const link = parseDiscordLink(input);
+  return link && link.kind !== "guild" ? link.guildId : undefined;
+}
+
+/** Guild of a channel (null = DM), from the cache, the link, or `guild`; loads the DM list once if none of them knows. */
+async function channelGuild(input: string, channelId: string, guildArg: string | undefined, deps: ToolDeps, signal?: AbortSignal) {
+  const known = () => {
+    const ch = deps.store.channels.get(channelId);
+    if (ch && ch.guildId !== undefined) return ch.guildId;
+    return deps.store.channelGuilds.get(channelId);
+  };
+  const fromCache = known();
+  const fromLink = linkGuild(input);
+  // `??` would skip null (a DM), so take the first source that knows.
+  const resolved = fromCache !== undefined ? fromCache : fromLink !== undefined ? fromLink : guildArg;
+  if (resolved !== undefined) {
+    if (guildArg && resolved !== guildArg) {
+      throw new ToolError(
+        resolved === null
+          ? `channel ${channelId} is a DM, not in server ${guildArg}; omit \`guild\``
+          : `channel ${channelId} belongs to server ${resolved}, not ${guildArg}`,
+      );
+    }
+    return resolved;
+  }
+  await deps.lookup.loadDms(signal);
+  const afterDms = known();
+  if (afterDms !== undefined) return afterDms;
+  throw new ToolError(
+    `channel ${channelId} isn't a DM and its server isn't known yet; pass \`guild\` (name, ID or link) ` +
+      "or the full link https://discord.com/channels/<server>/<channel>",
+  );
+}
 
 function isDirectRef(s: string): boolean {
   const t = s.trim();
@@ -70,15 +120,19 @@ async function resolveTarget(a: Args, deps: ToolDeps, signal?: AbortSignal): Pro
   if (a.channels?.length) throw new ToolError("`channels` only works with scope=guild; for one channel use scope=channel with `channel`");
   if (a.scope === "channel") {
     if (!a.channel) throw new ToolError('scope=channel needs `channel` (e.g. "#general" with `guild`, an ID, or a link)');
-    const guildId = a.guild ? await lookup.guild(a.guild, signal) : undefined;
-    const channelId = await lookup.channel(a.channel, { ...(guildId ? { guildId } : {}), signal });
-    const known = store.channels.get(channelId);
-    return { kind: "channel", channelId, guildId: known ? known.guildId : guildId, label: channelLabel(channelId, store) };
+    const guildArg = a.guild ? await lookup.guild(a.guild, signal) : undefined;
+    const channelId = await lookup.channel(a.channel, { ...(guildArg ? { guildId: guildArg } : {}), signal });
+    const guildId = await channelGuild(a.channel, channelId, guildArg, deps, signal);
+    return { kind: "channel", channelId, guildId, label: channelLabel(channelId, store) };
   }
   if (!a.channel) return { kind: "dms", label: "all DMs" };
   // In DM scope a bare name means a DM partner or group name.
   const input = isDirectRef(a.channel) || /^[@#]/.test(a.channel.trim()) ? a.channel : `@${a.channel.trim()}`;
   const channelId = await lookup.channel(input, { signal });
+  const knownGuild = store.channels.get(channelId)?.guildId ?? store.channelGuilds.get(channelId) ?? linkGuild(a.channel);
+  if (knownGuild) {
+    throw new ToolError(`channel ${channelId} belongs to server ${knownGuild}, not a DM; use scope="channel" instead`);
+  }
   return { kind: "channel", channelId, guildId: null, label: channelLabel(channelId, store) };
 }
 
@@ -112,11 +166,15 @@ async function fetchSearch(target: Target, req: SearchRequest, deps: ToolDeps, s
   if (target.kind === "guild") {
     return client.request<SearchResponse>("GET", `/guilds/${target.guildId}/messages/search`, { query: buildSearchParams(req), signal });
   }
+  if (target.kind === "channel" && target.guildId !== null) {
+    const scoped: SearchRequest = { ...req, filters: { ...req.filters, channelIds: [target.channelId] } };
+    return client.request<SearchResponse>("GET", `/guilds/${target.guildId}/messages/search`, { query: buildSearchParams(scoped), signal });
+  }
   if (target.kind === "channel") {
     return client.request<SearchResponse>("GET", `/channels/${target.channelId}/messages/search`, {
       query: buildSearchParams(req),
       signal,
-      guildId: target.guildId ?? null,
+      guildId: null,
     });
   }
   let res: { tabs?: { messages?: SearchResponse } };
@@ -134,7 +192,7 @@ async function fetchSearch(target: Target, req: SearchRequest, deps: ToolDeps, s
 async function handler(a: Args, deps: ToolDeps, signal?: AbortSignal): Promise<string> {
   const cursor: SearchCursor | undefined = a.cursor ? decodeCursor(a.cursor) : undefined;
   const target = await resolveTarget(a, deps, signal);
-  const guildId = target.kind === "guild" ? target.guildId : undefined;
+  const guildId = target.kind === "guild" ? target.guildId : target.kind === "channel" ? (target.guildId ?? undefined) : undefined;
   const filters = await resolveFilters(a, deps, guildId, signal);
   const req: SearchRequest = { filters, sort: a.sort, limit: a.limit, ...(cursor ? { cursor } : {}) };
 
@@ -147,7 +205,7 @@ async function handler(a: Args, deps: ToolDeps, signal?: AbortSignal): Promise<s
       entities: deps.store,
       timeZone: deps.timeZone,
       detail: a.detail,
-      ...(target.kind === "guild" ? { guildId: target.guildId } : target.kind === "dms" ? { guildId: null } : {}),
+      guildId: target.kind === "dms" ? null : target.guildId,
     },
     {
       header: `Search in ${target.label}, sort=${a.sort}: ${formatTotal(res.total_results)} results`,

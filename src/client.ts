@@ -176,7 +176,9 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
   let baseHeaders: Promise<Record<string, string>> | undefined;
   let token: string | undefined;
   let badToken: string | undefined;
-  const forbidden = new Set<string>(); // channel or guild IDs that returned 403
+  // IDs that returned 403. Kept apart because an old server's default channel has the server's own ID.
+  const forbiddenChannels = new Set<string>();
+  const forbiddenGuilds = new Set<string>();
   const authFailures: number[] = []; // timestamps of 401/403 responses
   let breakerOpen = false;
   const routeBucket = new Map<string, string>(); // "METHOD path" -> bucket hash
@@ -187,11 +189,20 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
     if (route.guildId) return route.guildId;
     if (route.channelId) {
       const ch = deps.entities?.channels.get(route.channelId);
-      if (ch) return ch.guildId;
+      if (ch && ch.guildId !== undefined) return ch.guildId;
+      const g = deps.entities?.channelGuilds?.get(route.channelId);
+      if (g) return g;
     }
     if (opts.guildId !== undefined) return opts.guildId;
     const q = opts.query instanceof URLSearchParams ? opts.query.get("guild_id") : opts.query?.guild_id;
     return q === undefined || q === null ? undefined : String(q);
+  }
+
+  /** Channel IDs a guild search is filtered to; empty for every other route. */
+  function channelFilter(route: Route, query: RequestOptions["query"]): string[] {
+    if (!route.guildId || !route.search) return [];
+    if (query instanceof URLSearchParams) return [...new Set(query.getAll("channel_id"))];
+    return query?.channel_id === undefined ? [] : [String(query.channel_id)];
   }
 
   function referer(route: Route, guildId: string | null | undefined): string {
@@ -274,11 +285,13 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
     if (guildId && config().guildDenylist.has(guildId)) {
       throw new DiscordError("guild_denied", `server ${guildId} is excluded by DISCORD_GUILD_DENYLIST`);
     }
-    for (const id of [route.channelId, route.guildId]) {
-      if (id && forbidden.has(id)) {
-        throw new DiscordError("forbidden", `no access to ${route.channelId ? "channel" : "server"} ${id} (Discord returned 403 earlier); pick another one`, 403);
-      }
-    }
+    const refuseKnown = (kind: "channel" | "server", id: string) => {
+      throw new DiscordError("forbidden", `no access to ${kind} ${id} (Discord returned 403 earlier); pick another one`, 403);
+    };
+    if (route.guildId && forbiddenGuilds.has(route.guildId)) refuseKnown("server", route.guildId);
+    const channels = route.channelId ? [route.channelId] : channelFilter(route, opts.query);
+    const knownForbidden = channels.find((id) => forbiddenChannels.has(id));
+    if (knownForbidden) refuseKnown("channel", knownForbidden);
 
     const key = `${method} ${path}`;
     const url = buildUrl(path, opts.query);
@@ -351,13 +364,20 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
 
       if (res.status === 403) {
         recordAuthFailure();
-        const id = route.channelId ?? route.guildId;
-        if (id) forbidden.add(id);
+        // A channel-filtered guild search may 403 because of one channel, so never blame the whole server.
+        // With several channels the culprit is unknown: remember none of them.
+        if (channels.length === 1) forbiddenChannels.add(channels[0]!);
+        else if (!channels.length && route.guildId) forbiddenGuilds.add(route.guildId);
+        const orServer = route.guildId ? ` (or server ${route.guildId})` : "";
         throw new DiscordError(
           "forbidden",
-          id
-            ? `no access to ${route.channelId ? "channel" : "server"} ${id} (403); pick another one`
-            : `Discord refused ${method} ${route.template} (403)`,
+          channels.length === 1
+            ? `no access to channel ${channels[0]}${orServer} (403); pick another one`
+            : channels.length > 1
+              ? `no access to one of the requested channels${orServer} (403); pick another one`
+              : route.guildId
+                ? `no access to server ${route.guildId} (403); pick another one`
+                : `Discord refused ${method} ${route.template} (403)`,
           403,
         );
       }

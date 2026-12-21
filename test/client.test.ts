@@ -202,6 +202,17 @@ describe("auth failures", () => {
     expect(h.calls).toHaveLength(2);
   });
 
+  it("does not mark the whole server forbidden on a channel-filtered search 403", async () => {
+    const h = harness({ handlers: [() => json({ message: "Missing Access" }, 403), ok] });
+    const err = await rejects(
+      h.client.request("GET", `/guilds/${G}/messages/search`, { query: new URLSearchParams({ channel_id: C }) }),
+    );
+    expect(err.code).toBe("forbidden");
+    expect(err.message).toContain(C);
+    await h.client.request("GET", `/guilds/${G}/messages/search`, { query: new URLSearchParams({ channel_id: C2 }) });
+    expect(h.calls).toHaveLength(2);
+  });
+
   it("opens the breaker after a burst of 403s and refuses everything", async () => {
     const ids = Array.from({ length: BREAKER_THRESHOLD }, (_, i) => `30000000000000000${i}`);
     const h = harness({ handlers: ids.map(() => () => json({}, 403)) });
@@ -419,6 +430,8 @@ describe("guild denylist", () => {
     expect((await rejects(h.client.request("GET", `/guilds/${G}/messages/search`))).code).toBe("guild_denied");
     expect((await rejects(h.client.request("GET", `/channels/${C}/messages`))).code).toBe("guild_denied");
     expect((await rejects(h.client.request("GET", "/users/@me/mentions", { query: { guild_id: G } }))).code).toBe("guild_denied");
+    h.store.channels.set(C2, { id: C2, type: 11, name: "t", guildId: undefined });
+    expect((await rejects(h.client.request("GET", `/channels/${C2}/messages`, { guildId: G }))).code).toBe("guild_denied");
     expect(h.calls).toHaveLength(0);
     expect(h.client.isGuildDenied(G)).toBe(true);
     await h.client.request("GET", `/channels/${C2}/messages`);

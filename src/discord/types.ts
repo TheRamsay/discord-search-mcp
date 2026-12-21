@@ -104,8 +104,8 @@ export interface ChannelEntity {
   type: number;
   /** null for DMs and group DMs without a name. */
   name: string | null;
-  /** null for DMs and group DMs. */
-  guildId: string | null;
+  /** null for DMs and group DMs; undefined when the server isn't known yet. */
+  guildId: string | null | undefined;
   /** User IDs of DM / group DM recipients. */
   recipientIds?: string[];
 }
@@ -120,6 +120,8 @@ export interface Entities {
   guilds: ReadonlyMap<string, GuildEntity>;
   channels: ReadonlyMap<string, ChannelEntity>;
   users: ReadonlyMap<string, UserEntity>;
+  /** Server IDs learned from guild search hits/messages for channels without full metadata yet. */
+  channelGuilds?: ReadonlyMap<string, string>;
 }
 
 export const ChannelType = {

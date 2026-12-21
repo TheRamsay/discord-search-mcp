@@ -35,12 +35,15 @@ async function handler(a: Args, deps: ToolDeps, signal?: AbortSignal): Promise<s
   if (link?.kind === "message") {
     if (given.length) throw new ToolError("a message link already means around=<that message>; pass the channel instead to use before/after");
     channelId = link.channelId;
-    guildId = link.guildId;
+    const cachedG = deps.store.channels.get(channelId)?.guildId;
+    guildId = link.guildId !== undefined ? link.guildId : cachedG !== undefined ? cachedG : deps.store.channelGuilds.get(channelId);
     anchor = { kind: "around", id: link.messageId };
   } else {
     const g = a.guild ? await deps.lookup.guild(a.guild, signal) : undefined;
     channelId = await deps.lookup.channel(a.target, { ...(g ? { guildId: g } : {}), signal });
-    guildId = link && link.kind !== "guild" ? link.guildId : (deps.store.channels.get(channelId)?.guildId ?? g);
+    const linkG = link && link.kind !== "guild" ? link.guildId : undefined;
+    const cachedG = deps.store.channels.get(channelId)?.guildId;
+    guildId = linkG !== undefined ? linkG : cachedG !== undefined ? cachedG : (deps.store.channelGuilds.get(channelId) ?? g);
     const k = given[0];
     anchor = k ? { kind: k, id: boundToSnowflake(a[k]!, deps.timeZone) } : { kind: "latest" };
   }

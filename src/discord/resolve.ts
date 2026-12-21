@@ -70,7 +70,15 @@ export function resolveGuild(input: string, entities: Entities): Resolved {
   const link = parseDiscordLink(input);
   if (link) {
     if (link.guildId) return { ok: true, id: link.guildId };
-    return { ok: false, reason: "not_found", message: "that link points to a DM, not a server; use scope=dms or scope=channel", candidates: [] };
+    return {
+      ok: false,
+      reason: "not_found",
+      message:
+        link.guildId === null
+          ? "that link points to a DM, not a server; use scope=dms or scope=channel"
+          : "that ref doesn't include a server ID; pass a server name, ID or full link",
+      candidates: [],
+    };
   }
   return pick(
     input,

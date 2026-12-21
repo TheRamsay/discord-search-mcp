@@ -187,7 +187,9 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
     if (route.guildId) return route.guildId;
     if (route.channelId) {
       const ch = deps.entities?.channels.get(route.channelId);
-      if (ch) return ch.guildId;
+      if (ch && ch.guildId !== undefined) return ch.guildId;
+      const g = deps.entities?.channelGuilds?.get(route.channelId);
+      if (g) return g;
     }
     if (opts.guildId !== undefined) return opts.guildId;
     const q = opts.query instanceof URLSearchParams ? opts.query.get("guild_id") : opts.query?.guild_id;
@@ -351,13 +353,26 @@ export function createClient(deps: ClientDeps = {}): DiscordClient {
 
       if (res.status === 403) {
         recordAuthFailure();
-        const id = route.channelId ?? route.guildId;
+        // A guild search filtered to channel_id may 403 on a single restricted channel; don't mark the whole server forbidden.
+        const filteredChannels =
+          route.guildId && route.search
+            ? opts.query instanceof URLSearchParams
+              ? opts.query.getAll("channel_id")
+              : opts.query?.channel_id !== undefined
+                ? [String(opts.query.channel_id)]
+                : []
+            : [];
+        const id = filteredChannels.length ? undefined : (route.channelId ?? route.guildId);
         if (id) forbidden.add(id);
         throw new DiscordError(
           "forbidden",
-          id
-            ? `no access to ${route.channelId ? "channel" : "server"} ${id} (403); pick another one`
-            : `Discord refused ${method} ${route.template} (403)`,
+          filteredChannels.length === 1
+            ? `no access to channel ${filteredChannels[0]} (or server ${route.guildId}) (403); pick another one`
+            : filteredChannels.length > 1
+              ? `no access to one of the requested channels (or server ${route.guildId}) (403); pick another one`
+              : id
+                ? `no access to ${route.channelId ? "channel" : "server"} ${id} (403); pick another one`
+                : `Discord refused ${method} ${route.template} (403)`,
           403,
         );
       }
